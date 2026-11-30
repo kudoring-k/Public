@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="구도 카메라">
+<title>구도 카메라</title>
+<style>
+:root{color-scheme:dark;--bg:#000;--fg:#fff;--ok:#2ee66b;--warn:#ffc83d;--bad:#ff4d4d;--idle:#8c8c8c;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{height:100%;margin:0;background:var(--bg);color:var(--fg);overflow:hidden;
+font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif}
+#app{height:100%;display:flex;align-items:center;justify-content:center}
+#stage{position:relative;overflow:hidden;background:#111}
+video{width:100%;height:100%;display:block}
+.grid{position:absolute;inset:0;pointer-events:none;
+background:linear-gradient(#fff4,#fff4) 33.33% 0/1px 100% no-repeat,linear-gradient(#fff4,#fff4) 66.66% 0/1px 100% no-repeat,
+linear-gradient(#fff4,#fff4) 0 33.33%/100% 1px no-repeat,linear-gradient(#fff4,#fff4) 0 66.66%/100% 1px no-repeat}
+#frame{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 0 10px var(--c,var(--idle));transition:box-shadow .2s}
+#tgt{position:absolute;width:22vmin;height:22vmin;margin:-11vmin 0 0 -11vmin;border:.9vmin dashed var(--c,var(--idle));border-radius:50%;pointer-events:none;opacity:.9}
+#dot{position:absolute;width:6vmin;height:6vmin;margin:-3vmin 0 0 -3vmin;border-radius:50%;background:var(--c,var(--idle));pointer-events:none;transition:left .12s,top .12s}
+#arrow{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);text-align:center;font-size:30vmin;line-height:1;font-weight:800;
+color:var(--c);text-shadow:0 .5vmin 3vmin #000a;pointer-events:none}
+#msg{position:absolute;left:0;right:0;bottom:18%;text-align:center;font-size:8vmin;font-weight:800;text-shadow:0 .4vmin 2vmin #000c;pointer-events:none}
+#shutter{position:absolute;left:50%;bottom:3%;width:15vmin;height:15vmin;margin-left:-7.5vmin;border-radius:50%;border:1vmin solid #fff;background:#fff3}
+#shutter:active{background:#fff}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
+#flash.on{animation:fl .35s}
+@keyframes fl{from{opacity:.9}to{opacity:0}}
+.screen{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4vh;text-align:center;padding:24px;z-index:5}
+.screen[hidden]{display:none}
+h1{font-size:9vmin;margin:0;font-weight:800;letter-spacing:-.02em}
+p{margin:0;font-size:4.4vmin;color:#cfcfcf;line-height:1.5;max-width:30em}
+.big{font:inherit;font-size:8vmin;font-weight:800;padding:3vmin 9vmin;border:0;border-radius:99px;background:var(--ok);color:#000}
+.big.alt{background:#333;color:#fff}
+#pimg{max-width:92vw;max-height:62vh;border-radius:12px}
+.row{display:flex;gap:3vmin}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <video id="v" playsinline muted autoplay></video>
+    <div class="grid"></div>
+    <div id="frame"></div>
+    <div id="tgt"></div>
+    <div id="dot"></div>
+    <div id="arrow"></div>
+    <div id="msg"></div>
+    <button id="shutter" aria-label="촬영"></button>
+    <div id="flash"></div>
+  </div>
+</div>
+
+<div class="screen" id="start">
+  <h1>구도 카메라</h1>
+  <p>사람을 비추고 화살표 방향으로 폰을 움직이세요.<br>테두리가 초록색이 되면 자동으로 찍혀요.</p>
+  <button class="big" id="go">시작</button>
+  <p id="note"></p>
+</div>
+
+<div class="screen" id="prev" hidden>
+  <img id="pimg" alt="찍힌 사진">
+  <div class="row">
+    <button class="big" id="save">저장</button>
+    <button class="big alt" id="again">다시</button>
+  </div>
+  <p id="tip"></p>
+</div>
+
+<script type="module">
+const $ = s => document.querySelector(s);
+const v = $('#v'), stage = $('#stage'), arrow = $('#arrow'), msg = $('#msg'),
+      tgt = $('#tgt'), dot = $('#dot'), frame = $('#frame');
+const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+const COLOR = {ok:'#2ee66b', warn:'#ffc83d', bad:'#ff4d4d', idle:'#8c8c8c'};
+
+let det = null, last = 0, okSince = 0, paused = false, blob = null, tilt = 0;
+let lastText = '', lastSpeak = 0, audio = null;
+
+function fit() {
+  const a = $('#app'), r = (v.videoWidth || 3) / (v.videoHeight || 4);
+  let w = a.clientWidth, h = w / r;
+  if (h > a.clientHeight) { h = a.clientHeight; w = h * r; }
+  stage.style.width = w + 'px'; stage.style.height = h + 'px';
+}
+addEventListener('resize', fit);
+
+function say(t) {
+  const now = Date.now();
+  if (!t || now - lastSpeak < 1800 || (t === lastText && now - lastSpeak < 4500)) return;
+  lastText = t; lastSpeak = now;
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'ko-KR'; u.rate = 1.05; speechSynthesis.speak(u); } catch (e) {}
+}
+function beep(f = 880, d = .12) {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = f; g.gain.value = .15; o.connect(g); g.connect(audio.destination);
+    o.start(); o.stop(audio.currentTime + d);
+  } catch (e) {}
+}
+
+function show(state, icon, text, spoken, face) {
+  const c = COLOR[state];
+  stage.style.setProperty('--c', c);
+  arrow.textContent = icon; msg.textContent = text; msg.style.color = c;
+  if (face) { dot.style.left = face.cx * 100 + '%'; dot.style.top = face.cy * 100 + '%';
+              tgt.style.left = face.tx * 100 + '%'; tgt.style.top = face.ty * 100 + '%'; dot.hidden = tgt.hidden = false; }
+  else dot.hidden = tgt.hidden = true;
+  if (state !== 'ok') say(spoken || text);
+}
+
+function evaluate(ds) {
+  const VW = v.videoWidth, VH = v.videoHeight;
+  if (!ds.length) { okSince = 0; return show('idle', '', '사람을 비춰주세요', '사람을 비춰주세요'); }
+  const bs = ds.map(d => d.boundingBox);
+  const x1 = Math.min(...bs.map(b => b.originX)), x2 = Math.max(...bs.map(b => b.originX + b.width));
+  const y1 = Math.min(...bs.map(b => b.originY)), y2 = Math.max(...bs.map(b => b.originY + b.height));
+  const cx = (x1 + x2) / 2 / VW, cy = (y1 + y2) / 2 / VH;
+  const fh = bs.reduce((s, b) => s + b.height, 0) / bs.length / VH;
+  const tx = ds.length > 1 ? .5 : (Math.abs(cx - 1/3) < Math.abs(cx - 2/3) ? 1/3 : 2/3);
+  const ty = .36, dx = cx - tx, dy = cy - ty;
+  const face = {cx, cy, tx, ty};
+
+  let issue = null;
+  if (Math.abs(tilt) > 4 && innerHeight > innerWidth) issue = [tilt > 0 ? '↺' : '↻', '똑바로', '폰을 똑바로 세워주세요'];
+  else if (Math.abs(dx) > .07) issue = dx < 0 ? ['←', '왼쪽', '조금 왼쪽으로'] : ['→', '오른쪽', '조금 오른쪽으로'];
+  else if (Math.abs(dy) > .07) issue = dy < 0 ? ['↑', '위로', '조금 위로'] : ['↓', '아래로', '조금 아래로'];
+  else if (fh < .10) issue = ['＋', '가까이', '한 걸음 앞으로'];
+  else if (fh > .28) issue = ['－', '멀리', '한 걸음 뒤로'];
+
+  if (issue) {
+    okSince = 0;
+    const near = Math.abs(dx) < .15 && Math.abs(dy) < .15;
+    show(near ? 'warn' : 'bad', issue[0], issue[1], issue[2], face);
+  } else {
+    show('ok', '✓', '좋아요! 가만히!', '', face);
+    if (!okSince) { okSince = performance.now(); beep(660, .08); }
+    else if (performance.now() - okSince > 900) shoot();
+  }
+}
+
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (!det || paused || t - last < 80 || v.readyState < 2) return;
+  last = t;
+  try { evaluate(det.detectForVideo(v, performance.now()).detections || []); } catch (e) {}
+}
+
+function shoot() {
+  if (paused) return; paused = true; okSince = 0;
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  $('#flash').classList.add('on'); beep(1200, .1);
+  try { speechSynthesis.cancel(); } catch (e) {}
+  c.toBlob(b => {
+    blob = b; $('#pimg').src = URL.createObjectURL(b);
+    $('#tip').textContent = '';
+    setTimeout(() => { $('#prev').hidden = false; $('#flash').classList.remove('on'); }, 350);
+  }, 'image/jpeg', .95);
+}
+$('#shutter').onclick = shoot;
+$('#again').onclick = () => { $('#prev').hidden = true; lastText = ''; paused = false; };
+$('#save').onclick = async () => {
+  const f = new File([blob], 'photo-' + Date.now() + '.jpg', {type: 'image/jpeg'});
+  if (navigator.canShare && navigator.canShare({files: [f]})) {
+    try { await navigator.share({files: [f]}); } catch (e) {}
+  } else $('#tip').textContent = '사진을 길게 눌러서 저장하세요.';
+};
+
+$('#go').onclick = async () => {
+  const note = $('#note'), go = $('#go');
+  go.disabled = true; note.textContent = '준비 중...';
+  try { speechSynthesis.speak(new SpeechSynthesisUtterance('')); } catch (e) {}
+  try {
+    if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
+      try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
+    }
+    addEventListener('deviceorientation', e => {
+      tilt = (e.beta != null && e.beta > 45 && e.beta < 135 && e.gamma != null) ? e.gamma : 0;
+    });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}, height: {ideal: 1080}}, audio: false});
+    v.srcObject = stream; await v.play(); fit();
+    note.textContent = '얼굴 인식 불러오는 중...';
+    const {FaceDetector, FilesetResolver} = await import(CDN + '/+esm');
+    const files = await FilesetResolver.forVisionTasks(CDN + '/wasm');
+    const make = delegate => FaceDetector.createFromOptions(files, {
+      baseOptions: {modelAssetPath: MODEL, delegate}, runningMode: 'VIDEO', minDetectionConfidence: .5});
+    try { det = await make('GPU'); } catch (e) { det = await make('CPU'); }
+    $('#start').hidden = true;
+    requestAnimationFrame(loop);
+  } catch (e) {
+    note.textContent = '시작하지 못했어요. 카메라 권한과 인터넷 연결을 확인하고 다시 눌러주세요.';
+    go.disabled = false;
+  }
+};
+</script>
+</body>
+</html>
